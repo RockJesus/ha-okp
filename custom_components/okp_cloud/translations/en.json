@@ -40,6 +40,10 @@
           "share_account": "Second account (phone / email)",
           "share_password": "Second account password"
         }
+      },
+      "zeroconf_confirm": {
+        "title": "OKP robot vacuum discovered",
+        "description": "A CoolKit device was found on your local network: \"{name}\" (model {model}, IP {host}).\n\nOKP is a CoolKit OEM, so the robot announces itself next to every eWeLink device on _ewelink._tcp. This step only identifies the device - confirm it and enter your OKP account to continue; the devices that actually get added still come from the cloud."
       }
     },
     "error": {
@@ -52,7 +56,9 @@
       "already_configured": "This account is already configured",
       "reauth_successful": "Re-authentication successful",
       "reconfigure_successful": "Configuration updated",
-      "unique_id_mismatch": "This account is already configured"
+      "unique_id_mismatch": "This account is already configured",
+      "not_okp_device": "The device found on your network is not an OKP robot vacuum; it was ignored",
+      "already_configured_device": "This device is already set up in the OKP integration"
     }
   },
   "options": {

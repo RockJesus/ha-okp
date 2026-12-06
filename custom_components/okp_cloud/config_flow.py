@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import voluptuous as vol
@@ -19,6 +19,9 @@ from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+if TYPE_CHECKING:
+    from homeassistant.components.zeroconf import ZeroconfServiceInfo
 
 from .api import OkpApi, OkpApiError, OkpAuthError
 from .const import (
@@ -60,6 +63,43 @@ def _looks_like_robot(params: Any) -> bool:
     if not isinstance(params, dict):
         return True
     return any(key in params for key in ROBOT_DP_HINTS)
+
+
+# v1.6.8: LAN auto-discovery. The OKP cloud is CoolKit (OEM), and CoolKit
+# devices speak the eWeLink LAN protocol: every one of them announces itself
+# over mDNS as ``_ewelink._tcp.local`` (port 8081) with its 10-character device
+# id in the ``id`` TXT key. The robot therefore shows up in the same list as
+# every eWeLink plug and sensor in the house, so the discovery step can only
+# ever be a *shortcut* into the account flow - it can never finish on its own,
+# because the config entry is account-scoped, not device-scoped.
+ZEROCONF_SERVICE_TYPE = "_ewelink._tcp.local."
+
+# TXT values that read like a robot. They are only used to decide whether a
+# discovery card is worth showing; a device that already belongs to an entry is
+# matched by id before this list is consulted.
+_LAN_ROBOT_HINTS = ("okp", "robot", "vacuum", "lefant", "扫")
+
+
+def _txt(properties: Mapping[str, Any], *keys: str) -> str:
+    """Return the first non-empty TXT value for any of ``keys``.
+
+    Home Assistant hands TXT payloads over as decoded ``str`` -> ``str``
+    (``ZeroConfService.decoded_properties``), but raw zeroconf data and older
+    core versions use ``bytes`` -> ``bytes``. Both are accepted here so the
+    lookup does not depend on which side of that fence the running version is.
+    """
+    for key in keys:
+        value = properties.get(key)
+        if value is None:
+            value = properties.get(key.encode())
+        if value is None:
+            continue
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", "ignore")
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
 
 
 class OkpOptionsFlow(OptionsFlow):
@@ -114,6 +154,9 @@ class OkpCloudFlowHandler(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for OKP Cloud."""
 
     VERSION = 1
+
+    # Set by async_step_zeroconf, consumed by async_step_zeroconf_confirm.
+    _lan_discovery: dict[str, str] | None = None
 
     @staticmethod
     @callback
@@ -246,6 +289,121 @@ class OkpCloudFlowHandler(ConfigFlow, domain=DOMAIN):
             # all devices (v1.1.9+)
             "devices": device_list,
         }
+
+    # ------------------------------------------------------------------
+    # v1.6.8: zeroconf (LAN) discovery
+    #
+    # Design note: discovery must never produce an entry by itself. The entry
+    # holds an account (token, homes, every device under it), while mDNS only
+    # tells us that *one* device id is on the local network - there is nothing
+    # to log in with. So the flow confirms the robot and then hands over to
+    # async_step_user, i.e. the normal account form.
+    # ------------------------------------------------------------------
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle a CoolKit/eWeLink device announced on the local network."""
+        properties: Mapping[str, Any] = discovery_info.properties or {}
+        device_id = _txt(properties, "id", "deviceid", "deviceId")
+        if not device_id:
+            return self.async_abort(reason="not_okp_device")
+
+        # CoolKit puts the announcement kind in "type"; only plain devices
+        # carry the LAN id, scenes and groups do not.
+        lan_type = _txt(properties, "type")
+        if lan_type and lan_type.lower() != "device":
+            return self.async_abort(reason="not_okp_device")
+
+        host = str(
+            getattr(discovery_info, "ip_address", "") or discovery_info.hostname or ""
+        )
+        model = _txt(properties, "model", "ui", "uiid")
+        name = _txt(properties, "name") or (discovery_info.name or "").split(".")[0]
+        _LOGGER.debug(
+            "OKP zeroconf: id=%s name=%s model=%s host=%s port=%s txt=%s",
+            device_id,
+            name,
+            model,
+            host,
+            discovery_info.port,
+            sorted(properties),
+        )
+
+        # One flow per device: the id is stable across re-announcements, so a
+        # second card for an already open flow is pure noise.
+        await self.async_set_unique_id(f"lan-{device_id}")
+
+        if self._lan_device_in_entries(device_id):
+            # Already managed. The entry itself is keyed by account
+            # ("okp-<account>"), so the flow unique id can never find it.
+            return self.async_abort(reason="already_configured_device")
+
+        if not self._lan_looks_like_robot(f"{model} {name}"):
+            return self.async_abort(reason="not_okp_device")
+
+        self._lan_discovery = {
+            "device_id": device_id,
+            "name": name or model or device_id,
+            "model": model,
+            "host": host,
+        }
+        self.context["title_placeholders"] = {"name": self._lan_discovery["name"]}
+        return self.async_show_form(
+            step_id="zeroconf_confirm",
+            description_placeholders=dict(self._lan_confirm_placeholders()),
+        )
+
+    async def async_step_zeroconf_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm the discovered robot, then continue in the account flow."""
+        if user_input is not None:
+            return await self.async_step_user()
+        return self.async_show_form(
+            step_id="zeroconf_confirm",
+            description_placeholders=dict(self._lan_confirm_placeholders()),
+        )
+
+    def _lan_confirm_placeholders(self) -> dict[str, str]:
+        found = self._lan_discovery or {}
+        return {
+            "name": found.get("name") or "-",
+            "model": found.get("model") or "-",
+            "host": found.get("host") or "-",
+        }
+
+    def _lan_device_in_entries(self, device_id: str) -> bool:
+        """True when any entry already manages the discovered CoolKit id."""
+        wanted = device_id.lower()
+        for entry in self._async_current_entries(include_ignore=False):
+            data = entry.data
+            candidates: list[Any] = [
+                data.get("device_id"),
+                data.get("third_dev_id"),
+            ]
+            for dev in data.get("devices") or []:
+                if isinstance(dev, dict):
+                    candidates.append(dev.get("id"))
+                    candidates.append(dev.get("third_dev_id"))
+            if any(str(value).lower() == wanted for value in candidates if value):
+                return True
+        return False
+
+    def _lan_looks_like_robot(self, haystack: str) -> bool:
+        """Decide whether a LAN neighbour is worth a discovery card.
+
+        The TXT payload of an OEM robot is not known in advance, so two rules
+        apply: a payload that says "robot"/"OKP" is always shown, and while the
+        integration has no entry at all every neighbour is offered once - that
+        is the first installation, where the user is actively looking for the
+        robot and can dismiss the card with "忽略" if it turns out to be a
+        plug. Once an entry exists, unrelated eWeLink devices are ignored
+        silently instead of popping a card per device.
+        """
+        text = haystack.lower()
+        if any(hint in text for hint in _LAN_ROBOT_HINTS):
+            return True
+        return not self._async_current_entries(include_ignore=False)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

@@ -40,6 +40,10 @@
           "share_account": "副账号（手机号/邮箱）",
           "share_password": "副账号密码"
         }
+      },
+      "zeroconf_confirm": {
+        "title": "发现 OKP 扫地机器人",
+        "description": "在局域网中发现 CoolKit 设备「{name}」（型号 {model}，IP {host}）。\n\nOKP 云是 CoolKit 贴牌，扫地机会和家里的易微联设备一起通过 _ewelink._tcp 广播，所以这一步只是把设备认出来。确认后请输入 OKP 账号密码，实际接入的设备清单仍以云端为准。"
       }
     },
     "error": {
@@ -52,7 +56,9 @@
       "already_configured": "该账号已配置",
       "reauth_successful": "重新登录成功",
       "reconfigure_successful": "配置已更新",
-      "unique_id_mismatch": "该账号已配置"
+      "unique_id_mismatch": "该账号已配置",
+      "not_okp_device": "局域网中的这台设备不是 OKP 扫地机器人，已忽略",
+      "already_configured_device": "该设备已在 OKP 集成中，无需重复添加"
     }
   },
   "options": {
