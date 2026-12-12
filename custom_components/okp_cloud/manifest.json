@@ -12,8 +12,11 @@
   "issue_tracker": "https://github.com/RockJesus/ha-okp/issues",
   "quality_scale": "bronze",
   "requirements": [],
-  "version": "1.7.1",
+  "version": "1.7.2",
   "zeroconf": [
     "_ewelink._tcp.local."
+  ],
+  "categories": [
+    "appliances_cleaning.cleaning"
   ]
 }
