@@ -188,6 +188,12 @@ data:
 
 ## 📝 更新日志
 
+- v1.7.3（2026-12-12）：**按 hassfest 要求整备 manifest**。① 键序改为 `domain`、`name` 在前、其余按字母序（v1.7.2 追加 `categories` 时写到了末尾，触发 hassfest `Manifest keys are not sorted correctly`）；② 分类保留 `appliances_cleaning.cleaning`，去掉冗余的组合；③ 补齐 v1.7.1 起缺失的更新日志条目，`tools/sync_readme.py --check` 恢复一致。集成功能与实体无任何变化
+
+- v1.7.2（2026-12-12）：按 Home Assistant 官方集成分类表补充 `manifest.json` 的 `categories`（家电 / 清洁），HACS 与 HA 添加集成页可正确归类
+
+- v1.7.1（2026-12-12）：发布流程改为 `zip_release`，Release 附带可直接安装的 zip 附件（附件根目录即集成目录内容），HACS 下载统计开始生效
+
 - v1.7.0（2026-12-06）：**局域网自动发现（mDNS / zeroconf）**。`manifest.json` 声明 `zeroconf: ["_ewelink._tcp.local."]`——OKP 云是 CoolKit 贴牌，设备走的就是 eWeLink 的局域网协议栈，mDNS 广播里带 10 位设备 ID（TXT `id`，端口 8081）。`config_flow.py` 新增 `async_step_zeroconf` + `async_step_zeroconf_confirm`：① 只认 `type=device` 且带 `id` 的广播，场景（`type=scene`）和没有 ID 的一律 `not_okp_device` 中止；② 设备 ID 与任何已有条目的 `third_dev_id`/`device_id` 命中（含 `devices` 列表）就 `already_configured_device` 静默忽略——条目本身按账号生成 `okp-<account>`，用条目 unique_id 是匹配不到的；③ 其余设备仅在「TXT 里写了 okp/robot/vacuum/lefant」时才弹发现卡，集成已配好的情况下非扫地机设备不再逐个打扰；④ 确认后**绝不自己建条目**（条目是账号级的，mDNS 只告诉我们某台设备在局域网里），而是转入常规账号表单，设备清单仍以云端为准。TXT 解析同时接受 `str`/`bytes` 两种形态（`ZeroConfService.decoded_properties` 解码后是 `str`，旧核心与裸 zeroconf 数据是 `bytes`）。新增 `tests/test_zeroconf_discovery.py` 覆盖 TXT 解析、已配置设备匹配与误报抑制
 
 - v1.6.9（2026-11-04）：**已进入 HACS 默认仓库，收拾收尾项**（README 另加了三枚官方跳转按钮：`在 HACS 中打开`、`添加到我的 Home Assistant`、`下载最新版本`，走 My Home Assistant 的 `hacs_repository` / `config_flow_start` 官方 redirect，链接里只带仓库名、不含实例地址；安装与配置两节改为按钮优先）（[hacs/default#13225](https://github.com/hacs/default/pull/13225) 已合并，默认分支列表第 3688 行、按字母序位置正确）。① README 安装说明从「添加自定义仓库」改为「直接在 HACS 里搜索」，并写明老用户已添加的自定义仓库不必删除；HACS 徽章由 `Custom` 改为 `Default`。② 修掉一个此前没人看见的坑：HACS 在 `render_readme` 下优先渲染 **`custom_components/okp_cloud/README.md`**，而这份副本从 v1.6.3 起就停止更新了——用户在 HACS 里看到的更新日志停在 v1.6.2。现新增 `tools/sync_readme.py` 作为唯一同步入口，CI 增加一步 `--check`，两份不同步直接构建失败，不会再悄悄漂移。③ `.gitignore` 补上 `.pytest_cache` / `.ruff_cache` / `.venv`（`tests/` 落地后这些目录才出现）。集成代码、`manifest.json`、实体数量与本版之前完全一致

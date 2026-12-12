@@ -1,6 +1,9 @@
 {
   "domain": "okp_cloud",
   "name": "OKP 扫地机器人",
+  "categories": [
+    "appliances_cleaning.cleaning"
+  ],
   "codeowners": [
     "@RockJesus"
   ],
@@ -12,11 +15,8 @@
   "issue_tracker": "https://github.com/RockJesus/ha-okp/issues",
   "quality_scale": "bronze",
   "requirements": [],
-  "version": "1.7.2",
+  "version": "1.7.3",
   "zeroconf": [
     "_ewelink._tcp.local."
-  ],
-  "categories": [
-    "appliances_cleaning.cleaning"
   ]
 }
