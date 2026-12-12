@@ -15,7 +15,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build release asset
-        run: zip -r -q okp_cloud.zip hacs.json README.md custom_components/okp_cloud
+        run: |
+          cd custom_components/okp_cloud
+          zip -r -q "$GITHUB_WORKSPACE/okp_cloud.zip" . -x "*/__pycache__/*"
 
       - name: Attach asset to release
         uses: softprops/action-gh-release@v2
