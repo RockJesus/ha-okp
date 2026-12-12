@@ -1,7 +1,9 @@
 {
   "domain": "okp_cloud",
   "name": "OKP 扫地机器人",
-  "codeowners": ["@RockJesus"],
+  "codeowners": [
+    "@RockJesus"
+  ],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/RockJesus/ha-okp",
@@ -10,6 +12,8 @@
   "issue_tracker": "https://github.com/RockJesus/ha-okp/issues",
   "quality_scale": "bronze",
   "requirements": [],
-  "version": "1.7.0",
-  "zeroconf": ["_ewelink._tcp.local."]
+  "version": "1.7.1",
+  "zeroconf": [
+    "_ewelink._tcp.local."
+  ]
 }
