@@ -126,6 +126,24 @@ RECHARGE_DP_KEYS = (
     "backCharge",
     "recharge",
 )
+# v1.7.7: units that report no recharge dp still take the protocol's own
+# recharge dp. Reverse-engineering the OKP app (com.yunshi.okp 3.4.8) settles
+# what that is: CommandSendImpl.publishSwitchCharge() publishes dp id 3 with
+# value true - Tuya's switch_charge, the robot's native dp numbering - and
+# switchReturnCharge() sends exactly that unless the robot is already docking
+# (then it pauses instead). The payload the cloud hands us never contains a key
+# spelled that way, because CoolKit only mirrors dps the robot has reported at
+# least once. Names therefore come from the protocol: CoolKit camelCases Tuya's
+# snake_case keys (carpetBooster, cleaningArea, startUpload), so switchCharge is
+# tried before the raw Tuya spelling. A wrong candidate costs nothing - the
+# gateway refuses an unknown dp name instead of applying it.
+RECHARGE_WRITE_CANDIDATES = (
+    {"switchCharge": True},
+    {"switch_charge": True},
+    {"charge": True},
+    {"chargeSwitch": True},
+)
+
 SERVICE_SET_DP = "set_dp"
 
 # v1.7.5: dump the vendor's own device spec. The OKP app does not hard-code
@@ -360,18 +378,16 @@ SWITCH_REQUIRES_DP = "carpetBooster"
 
 
 def supports_return_home(params: dict) -> bool:
-    """Whether the cloud lets us dock this robot on demand.
+    """Whether the entity should advertise RETURN_HOME.
 
-    v1.7.6: a vacuum entity that advertises RETURN_HOME must actually be able
-    to do it. The K5 Ultra's own spec table (device-detail-info
-    ``pid_func_configs``) lists five functions - fan gear, work mode, fault,
-    carpet booster, carpet detection - and its ``mode`` enum holds only
-    ``smart`` / ``random`` / ``wall_follow`` / ``spiral``: no ``chargego``, and
-    no recharge dp of any kind. That is why "return to base" behaved exactly
-    like "stop" - there is no such command in the device's protocol, so the
-    honest thing is to not offer the button at all instead of faking it.
+    v1.7.6 withdrew the flag because this robot's spec table lists no recharge
+    function at all. v1.7.7 restores it: the app does send one (dp 3,
+    ``switch_charge``, value true - see ``RECHARGE_WRITE_CANDIDATES``), so the
+    capability exists and only its dp name was missing. The spec table is a
+    whitelist of the panels the app draws, not a list of every dp the firmware
+    honours.
     """
-    return recharge_dp_key(params) is not None
+    return True
 
 
 def recharge_command(params: dict) -> dict | None:
@@ -384,6 +400,19 @@ def recharge_command(params: dict) -> dict | None:
     if key is None:
         return None
     return {key: recharge_dp_value(params.get(key))}
+
+
+def recharge_commands(params: dict) -> tuple[dict, ...]:
+    """Every dp write worth trying to dock this robot, most likely first.
+
+    A dp the device actually reports wins outright - it is the exact name and
+    type the cloud already knows. Otherwise the protocol candidates are tried
+    in order, and the caller stops at the first write the cloud accepts.
+    """
+    command = recharge_command(params)
+    if command is not None:
+        return (command,)
+    return RECHARGE_WRITE_CANDIDATES
 
 
 def persisted_token_fields(api) -> dict:

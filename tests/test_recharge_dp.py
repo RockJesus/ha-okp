@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from custom_components.okp_cloud.const import (
     RECHARGE_DP_KEYS,
+    RECHARGE_WRITE_CANDIDATES,
     recharge_command,
+    recharge_commands,
     recharge_dp_key,
     recharge_dp_value,
     supports_return_home,
@@ -70,16 +72,16 @@ class TestRechargeCommand:
 
 
 class TestSupportsReturnHome:
-    """v1.7.6: the feature flag is a promise, so it is made per device.
+    """v1.7.7: every unit advertises RETURN_HOME again.
 
-    The K5 Ultra's spec table (device-detail-info pid_func_configs) lists only
-    fan gear / work mode / fault / carpet booster / carpet detection, and its
-    ``mode`` enum is smart-random-wall_follow-spiral - no chargego and no
-    recharge dp. Advertising RETURN_HOME there produced a button that behaved
-    exactly like Stop, which is what the user reported.
+    v1.7.6 withdrew the flag because the K5 Ultra reports no recharge dp and
+    its spec table (device-detail-info pid_func_configs) lists no recharge
+    function. Reverse-engineering the OKP app settled it the other way: the
+    recharge command is dp 3 (switch_charge, value true). The spec table drives
+    which panels the app draws, not which dps the firmware honours.
     """
 
-    def test_k5_ultra_does_not_advertise_return_home(self) -> None:
+    def test_k5_ultra_advertises_return_home(self) -> None:
         k5_params = {
             "sweep": 0,
             "wstate": 0,
@@ -88,10 +90,29 @@ class TestSupportsReturnHome:
             "switch": 1,
             "power": 54,
         }
-        assert supports_return_home(k5_params) is False
+        assert supports_return_home(k5_params) is True
 
     def test_unit_with_recharge_dp_advertises_it(self) -> None:
         assert supports_return_home({"sweep": 0, "chargeSwitch": False}) is True
 
-    def test_empty_payload_advertises_nothing(self) -> None:
-        assert supports_return_home({}) is False
+    def test_empty_payload_still_advertises_it(self) -> None:
+        assert supports_return_home({}) is True
+
+
+class TestRechargeCommands:
+    """The write chain vacuum.return_to_base actually sends."""
+
+    def test_device_reported_dp_wins_outright(self) -> None:
+        assert recharge_commands({"charge": False}) == ({"charge": True},)
+
+    def test_falls_back_to_protocol_candidates(self) -> None:
+        commands = recharge_commands({"sweep": 0, "wstate": 0, "mode": 0})
+        assert commands == RECHARGE_WRITE_CANDIDATES
+        # dp 3 as the app publishes it, in CoolKit's camelCase spelling first
+        assert commands[0] == {"switchCharge": True}
+        # and in Tuya's own snake_case spelling as the second attempt
+        assert {"switch_charge": True} in commands
+
+    def test_every_candidate_writes_true(self) -> None:
+        for command in RECHARGE_WRITE_CANDIDATES:
+            assert command and all(value is True for value in command.values())
