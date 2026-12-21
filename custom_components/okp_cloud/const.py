@@ -359,6 +359,21 @@ SELECT_REQUIRES_DP = "mode"
 SWITCH_REQUIRES_DP = "carpetBooster"
 
 
+def supports_return_home(params: dict) -> bool:
+    """Whether the cloud lets us dock this robot on demand.
+
+    v1.7.6: a vacuum entity that advertises RETURN_HOME must actually be able
+    to do it. The K5 Ultra's own spec table (device-detail-info
+    ``pid_func_configs``) lists five functions - fan gear, work mode, fault,
+    carpet booster, carpet detection - and its ``mode`` enum holds only
+    ``smart`` / ``random`` / ``wall_follow`` / ``spiral``: no ``chargego``, and
+    no recharge dp of any kind. That is why "return to base" behaved exactly
+    like "stop" - there is no such command in the device's protocol, so the
+    honest thing is to not offer the button at all instead of faking it.
+    """
+    return recharge_dp_key(params) is not None
+
+
 def recharge_command(params: dict) -> dict | None:
     """The dp write that sends this device to its dock, or None.
 

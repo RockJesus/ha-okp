@@ -14,6 +14,7 @@ from custom_components.okp_cloud.const import (
     recharge_command,
     recharge_dp_key,
     recharge_dp_value,
+    supports_return_home,
 )
 
 
@@ -66,3 +67,31 @@ class TestRechargeCommand:
     def test_none_means_fall_back_to_stopping(self) -> None:
         assert recharge_command({"sweep": 0}) is None
         assert recharge_command({}) is None
+
+
+class TestSupportsReturnHome:
+    """v1.7.6: the feature flag is a promise, so it is made per device.
+
+    The K5 Ultra's spec table (device-detail-info pid_func_configs) lists only
+    fan gear / work mode / fault / carpet booster / carpet detection, and its
+    ``mode`` enum is smart-random-wall_follow-spiral - no chargego and no
+    recharge dp. Advertising RETURN_HOME there produced a button that behaved
+    exactly like Stop, which is what the user reported.
+    """
+
+    def test_k5_ultra_does_not_advertise_return_home(self) -> None:
+        k5_params = {
+            "sweep": 0,
+            "wstate": 0,
+            "mode": 0,
+            "wind": 0,
+            "switch": 1,
+            "power": 54,
+        }
+        assert supports_return_home(k5_params) is False
+
+    def test_unit_with_recharge_dp_advertises_it(self) -> None:
+        assert supports_return_home({"sweep": 0, "chargeSwitch": False}) is True
+
+    def test_empty_payload_advertises_nothing(self) -> None:
+        assert supports_return_home({}) is False

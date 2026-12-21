@@ -26,6 +26,7 @@ from .const import (
     VALUE_TO_MODE,
     entity_scope,
     recharge_command,
+    supports_return_home,
 )
 from .coordinator import OkpCoordinator
 
@@ -116,7 +117,9 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
             VacuumEntityFeature.START
             | VacuumEntityFeature.PAUSE
             | VacuumEntityFeature.STOP
-            | VacuumEntityFeature.RETURN_HOME
+            # RETURN_HOME is added per device in the supported_features
+            # property below: only units whose cloud protocol has a recharge
+            # command may advertise it (v1.7.6).
             | VacuumEntityFeature.FAN_SPEED
             # BATTERY flag was removed in newer HA versions; battery_level is
             # exposed via the property regardless of the feature flag.
@@ -135,6 +138,20 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
         coordinator's last_update_success.
         """
         return True
+
+    @property
+    def supported_features(self) -> VacuumEntityFeature:
+        """Declare "return to base" only where the cloud can actually do it.
+
+        v1.7.6: the K5 Ultra has no recharge dp, so RETURN_HOME here only ever
+        produced "stop" - the button looked identical to Stop and the robot
+        stayed put. A feature flag is a promise; this one is now made only for
+        units that report a recharge dp.
+        """
+        features = self._attr_supported_features
+        if supports_return_home(self._params):
+            features |= VacuumEntityFeature.RETURN_HOME
+        return features
 
     @property
     def _params(self) -> dict[str, Any]:
@@ -204,12 +221,23 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
 
         v1.7.4: this used to write ``sweep: 0`` and nothing else, which is
         indistinguishable from Stop - the robot just stopped in place. Units
-        that report a dedicated recharge dp get that dp written instead; only
-        a unit without one falls back to stopping, which is all the cloud
-        protocol offers there.
+        that report a dedicated recharge dp get that dp written instead.
+
+        v1.7.6: a unit without a recharge dp gets an explicit error instead of
+        a silent ``sweep: 0``. The K5 Ultra's spec table proved the command
+        does not exist for it, so quietly stopping is not a fallback - it is a
+        different action wearing this one's name. Such a unit no longer
+        advertises RETURN_HOME, so the UI will not offer the button; a caller
+        that reaches this method anyway (automation, script) is told why.
         """
         command = recharge_command(self._params)
-        await self._set(command or {"sweep": 0})
+        if command is None:
+            raise HomeAssistantError(
+                "这台机器人没有云端回充指令：厂商功能表里既没有回充 dp，"
+                "清扫模式也不含 chargego，云端无法让它回底座。"
+                "请用机身上的回充键，或等清扫结束后自动回充。"
+            )
+        await self._set(command)
 
     async def async_set_fan_speed(self, fan_speed: str, **kwargs: Any) -> None:
         wind = FAN_SPEED_TO_WIND.get(fan_speed)
