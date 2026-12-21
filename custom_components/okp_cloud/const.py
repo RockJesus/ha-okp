@@ -128,6 +128,14 @@ RECHARGE_DP_KEYS = (
 )
 SERVICE_SET_DP = "set_dp"
 
+# v1.7.5: dump the vendor's own device spec. The OKP app does not hard-code
+# what a robot can do - it reads the device's "pid_func_configs" table from
+# device-detail-info and builds its panels from that. The table is the only
+# authoritative source for a dp's value range (which mode index is "chargego",
+# whether a recharge dp exists at all), so exposing it beats guessing from dp
+# names that happen to show up in a status payload.
+SERVICE_DEVICE_DETAIL = "device_detail"
+
 
 def recharge_dp_key(params: dict) -> str | None:
     """The recharge dp this device actually reports, if any."""

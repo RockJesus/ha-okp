@@ -204,12 +204,13 @@ CoolKit 设备 ID）。
 
 ## ⚠️ 已知限制
 
-- **回充取决于机型**：设备上报了独立回充 dp（`charge` / `chargeSwitch` 一类）时直接写该 dp；没有回充 dp 的机型只能退回「停止清扫」，此时 HA 的回充动作与停止完全一样——用上面的 `okp_cloud.set_dp` 读出设备实际 dp 即可确认属于哪种
+- **回充取决于机型**：设备上报了独立回充 dp（`charge` / `chargeSwitch` 一类）时直接写该 dp；没有回充 dp 的机型只能退回「停止清扫」，此时 HA 的回充动作与停止完全一样——用上面的 `okp_cloud.set_dp` 读出设备实际 dp 即可确认属于哪种，再用 `okp_cloud.device_detail` 看厂商功能表里 `mode` 的取值表
 - **暂停 = 停止清扫**（`sweep=0`），与 App 行为一致
 - 密码保存在 HA 配置存储（`.storage/`）中，仅用于首次配置/重新认证时登录；运行中不使用密码
 
 ## 📝 更新日志
 
+- v1.7.5（2026-12-21）：新增 `okp_cloud.device_detail` 服务（排障）。它返回厂商云 `device-detail-info` 里的 `pid_func_configs`——这台设备每个 dp 的类型、取值范围和读写能力，也就是 App 面板据以生成的那张表。为什么要它：状态里出现的 dp 只能告诉你设备上报了什么值，告诉不了你取值表，而「返回充电该写哪个 dp、该写几」恰恰只由取值表决定。集成功能与实体无变化，回充行为仍是 v1.7.4 的逻辑（先找独立回充 dp，找不到才退回停止清扫），本次只是把判断依据取到手上
 - v1.7.4（2026-12-21）：**修复「返回充电」跟「停止」一模一样**。此前 `vacuum.return_to_base` 只写 `sweep: 0`，在这台 K5 Ultra 上等于停止——机器人就地停住，不回底座。现在回充会先在设备自己上报的 dp 里查找独立回充键（`charge` / `chargeSwitch` / `switchCharge` / `goCharge` 等），**命中才写，按该 dp 的实际类型写入**（布尔发 `true`、数值发 `1`，类型不对会被网关挡在设备之外）；设备确实没有回充 dp 的机型才回退到「停止清扫」，因为云端协议在那台设备上只有这一个动作。可见变化：`vacuum` 实体回充后状态应进入「回充中」，不再停在「空闲」。同时新增 `okp_cloud.set_dp` 服务（读/写原始 dp，只接受标量），供后续校准与排障——本次判断依据就是它读出的设备上报
 - v1.7.3（2026-12-12）：**按 hassfest 要求整备 manifest**。① 键序改为 `domain`、`name` 在前、其余按字母序（v1.7.2 追加 `categories` 时写到了末尾，触发 hassfest `Manifest keys are not sorted correctly`）；② 分类保留 `appliances_cleaning.cleaning`，去掉冗余的组合；③ 补齐 v1.7.1 起缺失的更新日志条目，`tools/sync_readme.py --check` 恢复一致。集成功能与实体无任何变化
 

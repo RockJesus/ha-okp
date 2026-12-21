@@ -132,3 +132,19 @@ set_dp:
       example: "100258a68a"
       selector:
         text:
+
+device_detail:
+  name: 设备功能表（排障）
+  description: >-
+    返回厂商云给出的这台设备的功能点定义表（pid_func_configs）：每个 dp 的类型、
+    取值范围、可读可写能力。App 面板就是按这张表生成的，所以「某个动作该写哪个 dp、
+    该写几」以它为准——设备状态里只会出现它上报过的值，看不出取值范围。
+    回充这类「表现成另一个动作」的问题，先用它确认 dp 定义，再用 set_dp 逐个验证。
+  fields:
+    device_id:
+      name: 设备
+      description: 有多台机器人时才需要指定，值为 CoolKit 设备 ID（实体 ID 中间那一段）。
+      required: false
+      example: "100258a68a"
+      selector:
+        text:

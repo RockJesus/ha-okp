@@ -26,6 +26,7 @@ from .const import (
     MOVE_RELEASE_VALUE,
     MOVE_STOP,
     PLATFORMS,
+    SERVICE_DEVICE_DETAIL,
     SERVICE_MOVE,
     SERVICE_REFRESH_SESSION,
     SERVICE_RESCAN_DEVICES,
@@ -396,6 +397,56 @@ async def _async_set_dp(call: ServiceCall) -> dict[str, Any]:
     }
 
 
+async def _async_device_detail(call: ServiceCall) -> dict[str, Any]:
+    """Return the vendor's own feature table for one robot (v1.7.5).
+
+    The OKP app does not hard-code what a robot can do: it reads each
+    device's ``pid_func_configs`` table from ``device-detail-info`` and builds
+    its panels from that. The table is the only authoritative statement of a
+    dp's value range - which ``mode`` index means ``chargego``, whether the
+    unit has a recharge dp at all - and a status payload alone cannot tell you
+    that, because it only shows the values the robot happened to report.
+    """
+    hass = call.hass
+    data = call.data
+    coordinator = _pick_coordinator(hass, data.get("device_id"))
+
+    entry: ConfigEntry | None = None
+    if coordinator.entry_id:
+        entry = hass.config_entries.async_get_entry(coordinator.entry_id)
+    if entry is None:
+        raise HomeAssistantError("找不到该设备所属的配置条目")
+
+    home_id = str(entry.data.get("home_id") or "")
+    if not home_id:
+        raise HomeAssistantError("配置条目里没有 home_id，请重新添加集成")
+
+    # The spec endpoint is keyed by the *OKP* device id - the id stored in the
+    # entry's device list - not by the CoolKit id that entity ids use, so map
+    # back through the stored list.
+    okp_id = ""
+    devices = _device_list(entry)
+    for dev in devices:
+        if str(dev.get("third_dev_id") or "") == coordinator.device_id:
+            okp_id = str(dev.get("id") or "")
+            break
+    if not okp_id and len(devices) == 1:
+        okp_id = str(devices[0].get("id") or "")
+    if not okp_id:
+        raise HomeAssistantError("配置条目里找不到该设备的 OKP 设备 ID")
+
+    try:
+        detail = await coordinator.api.get_device_detail(home_id, okp_id)
+    except (OkpApiError, OkpAuthError) as err:
+        raise HomeAssistantError(f"OKP 读取设备功能表失败：{err}") from err
+
+    return {
+        "device_id": coordinator.device_id,
+        "home_device_id": okp_id,
+        "detail": detail,
+    }
+
+
 def _is_robot_params(params: Any) -> bool:
     """Heuristic: does this CoolKit thing look like one of our robots?
 
@@ -547,6 +598,13 @@ def _async_register_services(hass: HomeAssistant) -> None:
             DOMAIN,
             SERVICE_SET_DP,
             _async_set_dp,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, SERVICE_DEVICE_DETAIL):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_DEVICE_DETAIL,
+            _async_device_detail,
             supports_response=SupportsResponse.ONLY,
         )
 
