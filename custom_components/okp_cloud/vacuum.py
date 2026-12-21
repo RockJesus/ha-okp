@@ -25,6 +25,7 @@ from .const import (
     MODE_TO_VALUE,
     VALUE_TO_MODE,
     entity_scope,
+    recharge_command,
 )
 from .coordinator import OkpCoordinator
 
@@ -199,9 +200,16 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
         await self._set({"sweep": 0})
 
     async def async_return_to_base(self, **kwargs: Any) -> None:
-        # CoolKit has no dedicated "return" dp; stopping the sweep makes the
-        # robot return to the dock on most Lefant/OKP units.
-        await self._set({"sweep": 0})
+        """Send the robot back to the dock.
+
+        v1.7.4: this used to write ``sweep: 0`` and nothing else, which is
+        indistinguishable from Stop - the robot just stopped in place. Units
+        that report a dedicated recharge dp get that dp written instead; only
+        a unit without one falls back to stopping, which is all the cloud
+        protocol offers there.
+        """
+        command = recharge_command(self._params)
+        await self._set(command or {"sweep": 0})
 
     async def async_set_fan_speed(self, fan_speed: str, **kwargs: Any) -> None:
         wind = FAN_SPEED_TO_WIND.get(fan_speed)

@@ -108,6 +108,51 @@ ROBOT_DP_HINTS = (
 # Values 0..3 are the four directions; the mapping below follows the vendor's
 # ordering (0 forward, 1 back, 2 left, 3 right) and is *not* verified on the
 # unit yet, so the service also accepts a raw ``value`` for a one-off test.
+# v1.7.4: "return to dock". Until now the vacuum entity only wrote
+# ``sweep: 0``, which on this hardware is plain "stop": the robot halts where
+# it is instead of driving back to the dock, so the HA button behaved exactly
+# like Stop. A robot that does expose a dedicated recharge dp gets that dp
+# instead; the sweep fallback stays for units that do not.
+# The candidate list is ordered: the first key actually present in the
+# device's own dp payload wins. It is a lookup table, not a guess - a key that
+# the robot never reports is never written.
+RECHARGE_DP_KEYS = (
+    "charge",
+    "chargeSwitch",
+    "switchCharge",
+    "switch_charge",
+    "goCharge",
+    "gotoCharge",
+    "backCharge",
+    "recharge",
+)
+SERVICE_SET_DP = "set_dp"
+
+
+def recharge_dp_key(params: dict) -> str | None:
+    """The recharge dp this device actually reports, if any."""
+    if not isinstance(params, dict):
+        return None
+    for key in RECHARGE_DP_KEYS:
+        if key in params:
+            return key
+    return None
+
+
+def recharge_dp_value(current) -> object:
+    """The "go charge" value for a recharge dp, in the dp's own type.
+
+    CoolKit dps mix booleans and small integers, and a value of the wrong type
+    is rejected by the gateway before the robot ever sees it - so mirror what
+    the device reports: a boolean dp gets ``True``, anything else gets ``1``.
+    """
+    if isinstance(current, bool):
+        return True
+    if isinstance(current, str) and current.strip().lower() in ("true", "false"):
+        return "true"
+    return 1
+
+
 SERVICE_MOVE = "move"
 MOVE_DP = "move"
 MOVE_RELEASE_VALUE = 4
@@ -304,6 +349,18 @@ SENSOR_DP_REQUIREMENTS = {
 # select / switch platforms
 SELECT_REQUIRES_DP = "mode"
 SWITCH_REQUIRES_DP = "carpetBooster"
+
+
+def recharge_command(params: dict) -> dict | None:
+    """The dp write that sends this device to its dock, or None.
+
+    None means the unit reports no recharge dp at all, so the only thing the
+    cloud protocol offers is stopping - the caller decides whether to do that.
+    """
+    key = recharge_dp_key(params)
+    if key is None:
+        return None
+    return {key: recharge_dp_value(params.get(key))}
 
 
 def persisted_token_fields(api) -> dict:

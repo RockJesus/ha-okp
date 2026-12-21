@@ -157,6 +157,28 @@ data:
 集成把最近一次发出去的命令放在扫地机实体的 `remote_move` 属性里（`value` / `direction` / `at`），
 点一下「前进」再去看它，就知道实际发的是 `0`；配合机器人的实际动作就能校准映射。
 
+## 🧪 原始 dp 读写（排障）
+
+云端协议只公开了一部分 dp，遇到「某个按钮做的是另一件事」这类问题时，猜没用，
+`okp_cloud.set_dp` 服务直接读写设备上报的原始 dp：
+
+```yaml
+# 只读：不传 params，返回该设备当前上报的全部 dp
+action: okp_cloud.set_dp
+response_variable: dp
+data: {}
+
+# 写入：键是 dp 名，值是标量
+action: okp_cloud.set_dp
+data:
+  params:
+    charge: 1
+```
+
+只能写标量（布尔 / 数字 / 字符串），嵌套对象不支持；写入由云端校验，设备不认识的
+dp 名会被拒绝并返回原因。多台机器人时用 `device_id` 指定目标（即实体 ID 中间那段
+CoolKit 设备 ID）。
+
 ## 🎛️ 支持设备
 
 - **OKP K5 Ultra**（实测，CoolKit / ThingClips 云）
@@ -182,12 +204,13 @@ data:
 
 ## ⚠️ 已知限制
 
-- **回充 = 停止清扫**（CoolKit 无独立回充 dp）；若你的机型不回充，请抓包一次「回充」动作反馈后补充
+- **回充取决于机型**：设备上报了独立回充 dp（`charge` / `chargeSwitch` 一类）时直接写该 dp；没有回充 dp 的机型只能退回「停止清扫」，此时 HA 的回充动作与停止完全一样——用上面的 `okp_cloud.set_dp` 读出设备实际 dp 即可确认属于哪种
 - **暂停 = 停止清扫**（`sweep=0`），与 App 行为一致
 - 密码保存在 HA 配置存储（`.storage/`）中，仅用于首次配置/重新认证时登录；运行中不使用密码
 
 ## 📝 更新日志
 
+- v1.7.4（2026-12-21）：**修复「返回充电」跟「停止」一模一样**。此前 `vacuum.return_to_base` 只写 `sweep: 0`，在这台 K5 Ultra 上等于停止——机器人就地停住，不回底座。现在回充会先在设备自己上报的 dp 里查找独立回充键（`charge` / `chargeSwitch` / `switchCharge` / `goCharge` 等），**命中才写，按该 dp 的实际类型写入**（布尔发 `true`、数值发 `1`，类型不对会被网关挡在设备之外）；设备确实没有回充 dp 的机型才回退到「停止清扫」，因为云端协议在那台设备上只有这一个动作。可见变化：`vacuum` 实体回充后状态应进入「回充中」，不再停在「空闲」。同时新增 `okp_cloud.set_dp` 服务（读/写原始 dp，只接受标量），供后续校准与排障——本次判断依据就是它读出的设备上报
 - v1.7.3（2026-12-12）：**按 hassfest 要求整备 manifest**。① 键序改为 `domain`、`name` 在前、其余按字母序（v1.7.2 追加 `categories` 时写到了末尾，触发 hassfest `Manifest keys are not sorted correctly`）；② 分类保留 `appliances_cleaning.cleaning`，去掉冗余的组合；③ 补齐 v1.7.1 起缺失的更新日志条目，`tools/sync_readme.py --check` 恢复一致。集成功能与实体无任何变化
 
 - v1.7.2（2026-12-12）：按 Home Assistant 官方集成分类表补充 `manifest.json` 的 `categories`（家电 / 清洁），HACS 与 HA 添加集成页可正确归类

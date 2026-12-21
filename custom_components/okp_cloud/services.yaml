@@ -108,3 +108,27 @@ rescan_devices:
     同时能看到分享给本账号的设备），失败时回退 OKP 云端。
     新设备并入配置并自动重载集成；已消失的设备不会被自动删除。
     返回结果里的 added 是本次新发现的设备。
+
+set_dp:
+  name: 原始 dp 读写
+  description: >-
+    排障用：不传 params 时返回设备当前上报的**全部原始 dp**；传 params 时把这些 dp
+    写进设备。机器人协议只公开了一部分，遇到"某个功能表现成另一个功能"这类问题时，
+    用它看清设备到底上报了什么、再逐个验证，比在代码里猜要可靠。
+    只能写标量值（布尔/数字/字符串），不支持嵌套对象；写入会被云端校验，不认识的 dp 名会被拒。
+  fields:
+    params:
+      name: 要写入的 dp
+      description: >-
+        JSON 对象，键是 dp 名、值是标量。留空则只读取，不做任何写入。
+      required: false
+      example: '{"charge": 1}'
+      selector:
+        object:
+    device_id:
+      name: 设备
+      description: 有多台机器人时才需要指定，值为 CoolKit 设备 ID（实体 ID 中间那一段）。
+      required: false
+      example: "100258a68a"
+      selector:
+        text:

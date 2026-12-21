@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -28,6 +29,7 @@ from .const import (
     SERVICE_MOVE,
     SERVICE_REFRESH_SESSION,
     SERVICE_RESCAN_DEVICES,
+    SERVICE_SET_DP,
     SERVICE_SET_TIMER,
     ROBOT_DP_HINTS,
     SETUP_RETRY_SECONDS,
@@ -333,6 +335,67 @@ async def _async_move(call: ServiceCall) -> dict[str, Any]:
     return {"direction": direction or None, "value": value, **result}
 
 
+
+async def _async_set_dp(call: ServiceCall) -> dict[str, Any]:
+    """Read the robot's raw dp payload, or write one dp into it.
+
+    A bench tool, not a normal control surface: the cloud protocol of these
+    robots is only partly documented, so when a feature behaves like another
+    one (Stopping instead of docking, for instance) the honest way to find out
+    why is to look at what the device actually reports and to try one dp at a
+    time. Leaving every guess out of the shipped code and giving the user a
+    documented handle is what keeps the rest of the integration predictable.
+
+    Call it with no ``params`` to get the full payload; pass ``params`` to
+    write. Only scalars are accepted - a nested object is not a dp value.
+    """
+    data = call.data
+    coordinator = _pick_coordinator(call.hass, data.get("device_id"))
+    current = dict((coordinator.data or {}).get("params") or {})
+    raw = data.get("params")
+
+    if raw is None or raw == "":
+        return {"device_id": coordinator.device_id, "written": None, "params": current}
+
+    if isinstance(raw, str):
+        try:
+            payload = json.loads(raw)
+        except ValueError as err:
+            raise ValueError(f"params 必须是 JSON 对象：{err}") from err
+    elif isinstance(raw, dict):
+        payload = dict(raw)
+    else:
+        raise ValueError("params 必须是 JSON 对象（或 JSON 字符串）")
+
+    if not isinstance(payload, dict) or not payload:
+        raise ValueError("params 不能为空")
+
+    for key, value in payload.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError("dp 名必须是非空字符串")
+        if isinstance(value, (dict, list)):
+            raise ValueError(f"dp {key}：只能写标量值")
+
+    try:
+        await coordinator.api.set_thing_params(coordinator.device_id, payload)
+    except (OkpApiError, OkpAuthError) as err:
+        raise HomeAssistantError(f"OKP 写入 dp 失败：{err}") from err
+
+    # The cloud answers the write before the device reports the new value; a
+    # short wait makes the returned payload reflect the write instead of the
+    # state the coordinator happened to hold when the call arrived.
+    await asyncio.sleep(1.2)
+    try:
+        await coordinator.async_request_refresh()
+    except Exception:  # noqa: BLE001 - the write already succeeded
+        _LOGGER.debug("OKP set_dp refresh after write failed", exc_info=True)
+    return {
+        "device_id": coordinator.device_id,
+        "written": payload,
+        "params": dict((coordinator.data or {}).get("params") or {}),
+    }
+
+
 def _is_robot_params(params: Any) -> bool:
     """Heuristic: does this CoolKit thing look like one of our robots?
 
@@ -477,6 +540,13 @@ def _async_register_services(hass: HomeAssistant) -> None:
             DOMAIN,
             SERVICE_RESCAN_DEVICES,
             _async_rescan_devices,
+            supports_response=SupportsResponse.ONLY,
+        )
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_DP):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SET_DP,
+            _async_set_dp,
             supports_response=SupportsResponse.ONLY,
         )
 
