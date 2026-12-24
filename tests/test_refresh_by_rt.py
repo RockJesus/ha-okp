@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from custom_components.okp_cloud.api import OkpApi, OkpApiError
+from custom_components.okp_cloud.api import OkpApi, OkpApiError, OkpAuthError
 
 RT = "a" * 48
 AT = "b" * 48
@@ -145,3 +145,40 @@ def test_rate_limit_style_verdict_is_not_swallowed_by_later_candidates():
     assert api.coolkit_rt_reject_count == 1
     assert len(session.calls) == 1
     assert api.session_end_reason == "refresh_token_rejected"
+
+
+def test_revoked_session_surfaces_as_an_auth_error_not_a_plain_api_error():
+    """ensure_coolkit_token must let the coordinator's auth branch see this.
+
+    A renewal failure used to be re-raised as ``OkpApiError`` while a refresh
+    token was still held - deliberately, so it would not fall back to the
+    app-dependent login route. But the coordinator only counts failures and
+    asks HA to start the reauth flow in its ``OkpAuthError`` branch, so every
+    cycle failed there, typed as "not auth", and the prompt never appeared.
+    """
+    session = _Session({})
+    api = _api(session)
+    api.at_rejected = True  # force a renewal instead of an early return
+    with pytest.raises(OkpAuthError):
+        asyncio.run(api.ensure_coolkit_token())
+    assert api.session_revoked is True
+    assert api.coolkit_rt == RT
+
+
+def test_transient_renewal_failure_stays_a_plain_api_error():
+    """A 400 is about the request, not the session - do not spend the session."""
+    session = _Session({})
+    api = _api(session)
+    api.coolkit_at = None
+    api.at_rejected = True
+    # 400 for every candidate: neither token was ever judged.
+    def post(url, json=None, headers=None, timeout=None):  # noqa: A002
+        session.calls.append({"authorization": "Bearer " + "c" * 48})
+        return _Post(session)
+
+    session.answer = lambda headers: {"error": 400, "msg": "bad request"}
+    session.post = post
+    with pytest.raises(OkpApiError) as excinfo:
+        asyncio.run(api.ensure_coolkit_token())
+    assert not isinstance(excinfo.value, OkpAuthError)
+    assert api.session_revoked is False

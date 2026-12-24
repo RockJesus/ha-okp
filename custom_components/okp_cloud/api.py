@@ -606,6 +606,17 @@ class OkpApi:
                     # Token still held - the failure was transient. Retry on
                     # the next poll instead of masking it with the
                     # app-dependent okplife route.
+                    #
+                    # v1.8.0: except when it was not transient at all. A
+                    # refresh that answers 401 for *every* stored credential is
+                    # an authentication failure, and re-raising it as a plain
+                    # OkpApiError kept it out of the coordinator's auth branch
+                    # (the one that counts failures and asks HA to start the
+                    # reauth flow). That is why the entities stayed "unknown"
+                    # with the failure count frozen: every cycle failed on this
+                    # exact line, typed as "not auth".
+                    if self.session_revoked:
+                        raise OkpAuthError(str(err)) from err
                     raise
         # 2) Fallback: ask okplife for a brand new CoolKit token. Needs a live
         #    OKP access token; raises OkpAuthError (-> reauth) when it is gone.

@@ -750,6 +750,20 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except OkpApiError as err:
             self.last_error = str(err)
             self.last_error_was_auth = False
+            # v1.8.0: a plain API error is normally not an auth failure, but if
+            # the refresh endpoint has already answered 401 for every stored
+            # credential, every cycle is failing *because* the session is gone.
+            # Not counting them kept the failure count frozen below the cap, so
+            # the one prompt that can fix it never appeared.
+            if self.api.session_revoked:
+                self.last_error_was_auth = True
+                self._auth_failures = min(
+                    self._auth_failures + 2, REAUTH_AFTER_FAILURES
+                )
+                _LOGGER.warning("OKP state fetch failed: %s", err)
+                if self._auth_failures >= REAUTH_AFTER_FAILURES:
+                    await self._maybe_trigger_reauth(err)
+                raise UpdateFailed(str(err)) from err
             _LOGGER.warning("OKP state fetch failed: %s", err)
             raise UpdateFailed(str(err)) from err
         self.last_error = None
