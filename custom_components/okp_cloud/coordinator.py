@@ -626,6 +626,20 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # on alternating polls) and it does not deserve a warning.
             self.last_error = str(err)
             self.last_error_was_auth = False
+            # v1.7.9: "no credential was rejected *this cycle*" is true, but if
+            # every stored credential was already answered 401 the verdict
+            # stands and only a password can fix it. Counted as pure throttling
+            # these cycles were invisible: the push socket spends the 120 s
+            # window first, so almost every poll lands inside it, the failure
+            # count stops climbing and the reauth prompt never appears - which
+            # is how the entities stayed "unknown" for days with auth_failures
+            # stuck below the cap.
+            if self.api.session_revoked:
+                self._auth_failures = min(
+                    self._auth_failures + 2, REAUTH_AFTER_FAILURES
+                )
+                if self._auth_failures >= REAUTH_AFTER_FAILURES:
+                    await self._maybe_trigger_reauth(err)
             raise UpdateFailed(str(err)) from err
         except OkpAuthError as auth_err:
             # CoolKit token expired/rejected: renew it without touching the
