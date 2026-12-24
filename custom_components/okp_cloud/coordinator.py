@@ -691,7 +691,14 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # rejection, a hiccup - and it advances at half speed: three
             # consecutive hiccups must no longer shove a password form at the
             # user, because that form costs the phone app session.
-            step = 2 if not self.api.coolkit_rt else 1
+            # v1.7.8: a revoked session counts at full weight even though the
+            # refresh token string is still on hand. Measured behaviour of the
+            # refresh endpoint: an unknown token is answered 401 "cannot found
+            # access token info", while anything to do with the header is
+            # answered 400. So "every candidate 401" is a verdict about the
+            # session, not about our request - waiting out two half-speed
+            # cycles only delays the one prompt that can fix it.
+            step = 2 if (not self.api.coolkit_rt or self.api.session_revoked) else 1
             self._auth_failures = min(
                 self._auth_failures + step, REAUTH_AFTER_FAILURES
             )
@@ -708,6 +715,14 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     err = None
                 except OkpRefreshThrottled as exc:
                     self.last_error = str(exc)
+                    # v1.7.8: the cooldown is not a verdict. It used to raise
+                    # here and skip the threshold check below, so with the push
+                    # socket renewing first and the poll landing inside the
+                    # 120 s window, the failure count could climb to the cap
+                    # without the reauth prompt ever being requested - the
+                    # entity stayed "unknown" indefinitely.
+                    if self._auth_failures >= REAUTH_AFTER_FAILURES:
+                        await self._maybe_trigger_reauth(auth_err)
                     raise UpdateFailed(str(exc)) from exc
                 except (OkpApiError, OkpAuthError) as exc:
                     err = exc

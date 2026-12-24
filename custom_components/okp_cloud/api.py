@@ -111,6 +111,10 @@ class OkpApi:
         self.session_source: str = "none"
         # Last CoolKit refresh-token failure, kept for the diagnostic sensor.
         self.last_rt_error: str | None = None
+        # v1.7.8: True only when every stored credential was answered 401 by the
+        # refresh endpoint, i.e. the session was revoked upstream. Drives the
+        # full-weight failure count that brings up the reauth prompt.
+        self.session_revoked: bool = False
         # v1.4.11: when the current refresh token was last issued by the
         # cloud, and when the cloud last rejected one outright. The CoolKit
         # cloud rotates rt on renewal and invalidates the previous one, so
@@ -353,6 +357,15 @@ class OkpApi:
         # value the gateway accepts is undocumented - the access token is the
         # natural choice, but it is usually the thing that expired, so the
         # refresh token is tried as a second candidate.
+        #
+        # v1.7.8: the endpoint's error contract was measured directly, with
+        # throwaway tokens, so the verdicts below are distinguishable:
+        #   * no header                -> 400 "authorization" is required
+        #   * header not matching the
+        #     Bearer/sign pattern      -> 400 "authorization with value ... fails
+        #                                  to match the required pattern"
+        #   * well-formed but unknown  -> 401 "cannot found access token info"
+        # So a 401 is a statement about the *token*, never about the header.
         # v1.5.4: the refresh token is tried *first*, without leaning on the
         # access token. Evidence that this is the right order: after a restart
         # (and after any app login) the cloud answers every call carrying the
@@ -360,16 +373,25 @@ class OkpApi:
         # *header* before it ever looks at the rt in the body. Listing the at
         # candidate first therefore decided the outcome with a stale
         # credential and never gave a perfectly good rt a chance.
-        # ``None`` (no Authorization header) is tried last to learn whether the
-        # gateway still requires one at all.
+        # ``None`` (no Authorization header) used to be tried last "to learn
+        # whether the gateway still requires one at all". v1.7.8 drops it: the
+        # answer is known (it always does), and that probe could only overwrite
+        # the real verdict with a 400 that reads like a missing header - which
+        # is exactly how a revoked session kept being misreported as an
+        # integration bug for days.
         candidates: list[tuple[str | None, str]] = [
             ("Bearer " + self.coolkit_rt, "refresh token"),
         ]
         if self.coolkit_at:
             candidates.append(("Bearer " + self.coolkit_at, "access token"))
-        candidates.append((None, "no authorization header"))
 
         last_error: str | None = None
+        # v1.7.8: every candidate that answered 401 carried a real credential
+        # and the gateway still did not know it. When *all* of them say that,
+        # the session itself was revoked upstream (a login elsewhere takes the
+        # previous session and its refresh token with it) and no amount of
+        # retrying will bring it back.
+        unauthorized: dict[str, str] = {}
         # v1.5.4: keep every attempt's verdict. "rt also rejected" used to be
         # indistinguishable from "the request never reached the rt", and that
         # ambiguity is what kept sending the user to a password re-auth.
@@ -426,6 +448,7 @@ class OkpApi:
                     self.at_expire_inferred = True
                 self.last_refresh_attempts.append(f"{label} -> ok")
                 self.coolkit_refreshed_at = time.time()
+                self.session_revoked = False
                 self.session_source = "rt"
                 if self.session_origin in ("none", "rt-renewal"):
                     self.session_origin = "rt-renewal"
@@ -441,6 +464,11 @@ class OkpApi:
             msg = body.get("msg") or body.get("message") or "unknown"
             last_error = f"{error}: {msg}"
             self.last_refresh_attempts.append(f"{label} -> {last_error}")
+            if error == 401:
+                # Well-formed credential the gateway does not recognise. Record
+                # it per candidate: only "every candidate says 401" proves the
+                # session is gone, one 401 on a single candidate does not.
+                unauthorized[label] = last_error
             if error in (400, 401):
                 # The header was rejected or the token in it is unknown. That
                 # says nothing about the refresh token itself, so try the next
@@ -454,6 +482,18 @@ class OkpApi:
             break
 
         self.last_rt_error = last_error
+        # v1.7.8: the refresh token is not cleared on a 401 (see below), but the
+        # session is reported as revoked so the coordinator stops retrying at
+        # half speed for days and asks for a password right away.
+        self.session_revoked = bool(unauthorized) and len(unauthorized) == len(
+            candidates
+        )
+        if self.session_revoked:
+            _LOGGER.warning(
+                "OKP CoolKit session revoked upstream: every stored credential "
+                "was rejected (%s)",
+                "; ".join(f"{k}: {v}" for k, v in unauthorized.items()),
+            )
         if last_error and last_error.startswith(("402", "403")):
             # The cloud rejected the refresh token itself; stop retrying with
             # it. A 400/401 is kept (see above) - discarding the token over a
