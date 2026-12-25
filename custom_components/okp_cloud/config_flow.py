@@ -238,6 +238,21 @@ class OkpCloudFlowHandler(ConfigFlow, domain=DOMAIN):
             return None
         return api, first_home or "", devices
 
+    def _persist_tokens_and_reload(self, entry: ConfigEntry, new_data: dict[str, Any]) -> None:
+        """Write a fresh token set and make it take effect immediately.
+
+        v1.8.1: writing the entry was not enough. HA 2026.12 left the already
+        loaded entry untouched, so the coordinator kept polling with the old
+        credentials in memory: the reauth form reported success while every
+        entity stayed offline with the very error the user had just fixed,
+        and only a manual reload or restart brought it back. Reloading the
+        entry here closes that gap.
+        """
+        self.hass.config_entries.async_update_entry(entry, data=new_data)
+        self.hass.async_create_task(
+            self.hass.config_entries.async_reload(entry.entry_id)
+        )
+
     def _entry_data(
         self, api: OkpApi, home_id: str, devices: list[dict], account: str
     ) -> dict[str, Any]:
@@ -588,7 +603,7 @@ class OkpCloudFlowHandler(ConfigFlow, domain=DOMAIN):
                 "access_token": recovered.access_token,
                 **persisted_token_fields(recovered),
             }
-            self.hass.config_entries.async_update_entry(entry, data=new_data)
+            self._persist_tokens_and_reload(entry, new_data)
             _LOGGER.info(
                 "OKP reauth aborted by silent rt recovery; tokens persisted "
                 "(at expires %s, rt issued %s)",
@@ -619,7 +634,7 @@ class OkpCloudFlowHandler(ConfigFlow, domain=DOMAIN):
                     # reauth after a device was added on the app side picks
                     # the new device up instead of keeping a stale list.
                     new_data = self._entry_data(api, home_id, devices, account)
-                    self.hass.config_entries.async_update_entry(entry, data=new_data)
+                    self._persist_tokens_and_reload(entry, new_data)
                     return self.async_abort(reason="reauth_successful")
             except OkpAuthError:
                 errors["base"] = "invalid_auth"
@@ -655,7 +670,7 @@ class OkpCloudFlowHandler(ConfigFlow, domain=DOMAIN):
                     entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
                     # Rebuild the full payload (token + device list).
                     new_data = self._entry_data(api, home_id, devices, account)
-                    self.hass.config_entries.async_update_entry(entry, data=new_data)
+                    self._persist_tokens_and_reload(entry, new_data)
                     return self.async_abort(reason="reconfigure_successful")
             except OkpAuthError:
                 errors["base"] = "invalid_auth"
