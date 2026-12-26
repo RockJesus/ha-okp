@@ -6,9 +6,9 @@ module does the same for the integration.
 
 Two rules keep it safe:
 
-* **Read-only.** Nothing is ever written over this socket. Control calls keep
-  using the documented HTTP endpoint, so a socket that misbehaves can never
-  put the robot into a state the app would not produce.
+* **Shared session.** This socket holds the account's single online session;
+  control writes reuse it (``send_update``) instead of opening a second
+  handshake that would evict the realtime client.
 * **Pure accelerator.** The 180 s HTTP poll keeps running untouched. If the
   socket cannot be established (no ``apikey``, an expired token, too many
   sessions on the account, a blocking router) the integration behaves exactly
@@ -121,6 +121,12 @@ class OkpRealtime:
         # Last failure already logged, so a permanently unreachable socket
         # writes one line instead of one per retry.
         self._logged_error: str | None = None
+        # Pending write acknowledgements, keyed by the frame sequence. The
+        # reader owns the socket, so a control write waits on a future that the
+        # reader resolves when the matching ``{"error":0,...,"sequence":..}`` ack
+        # arrives.
+        self._ack_waiters: dict[str, asyncio.Future] = {}
+        self._write_lock = asyncio.Lock()
         # v1.5.3: the access token this socket registered on the cloud with.
         # ``userOnline`` is a *single-session* registration: the account is
         # allowed exactly one online client, and the current one is the token
@@ -527,6 +533,16 @@ class OkpRealtime:
             return
         self.messages += 1
 
+        # Ack to a control write: {"error":0,"deviceid","apikey","sequence"}
+        # carries no "action" field. Resolve the matching waiter before the
+        # generic action branch below ignores it.
+        sequence = payload.get("sequence")
+        if sequence in self._ack_waiters:
+            waiter = self._ack_waiters.pop(sequence)
+            if not waiter.done():
+                waiter.set_result(payload)
+            return
+
         action = payload.get("action")
         if action is None:
             error = payload.get("error")
@@ -549,7 +565,7 @@ class OkpRealtime:
         if not device_id or not isinstance(params, dict) or not params:
             return
         # "app" here means an echo of a write some client just sent (including
-        # this integration's own HTTP writes). Only the device's own
+        # this integration's own WS writes). Only the device's own
         # notification is authoritative.
         if payload.get("userAgent") != "device":
             return
@@ -582,6 +598,50 @@ class OkpRealtime:
     def is_open(self) -> bool:
         """Whether a socket object is currently established."""
         return self._ws is not None and not self._ws.closed
+
+    # -- control writes ---------------------------------------------------
+
+    async def send_update(
+        self,
+        device_id: str,
+        device_apikey: str | None,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Publish an ``update`` frame over the shared realtime socket.
+
+        The account's single online session already owns this socket, so the
+        control write reuses it rather than opening a second handshake. The
+        cloud answers with an ack that carries the same ``sequence``; the reader
+        resolves the waiter set up here.
+        """
+        ws = self._ws
+        if ws is None or ws.closed:
+            raise RuntimeError("realtime socket is not open")
+        sequence = str(int(time.time() * 1000))
+        future: asyncio.Future = self.hass.loop.create_future()
+        self._ack_waiters[sequence] = future
+        frame = {
+            "action": "update",
+            "apikey": device_apikey or self.api.coolkit_apikey,
+            "deviceid": device_id,
+            "params": params,
+            "selfApikey": self.api.coolkit_apikey,
+            "sequence": sequence,
+            "userAgent": "app",
+        }
+        try:
+            async with self._write_lock:
+                await ws.send_json(frame)
+            ack = await asyncio.wait_for(future, WS_HANDSHAKE_TIMEOUT)
+        except asyncio.TimeoutError as err:
+            raise RuntimeError("realtime socket ack timed out") from err
+        finally:
+            self._ack_waiters.pop(sequence, None)
+        error = ack.get("error")
+        if error:
+            reason = ack.get("reason") or ack.get("msg") or "unknown"
+            raise RuntimeError(f"coolkit socket update error {error}: {reason}")
+        return ack
 
     def diagnostics(self) -> dict[str, Any]:
         return {

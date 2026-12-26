@@ -193,6 +193,37 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for delay in delays:
             self.hass.async_create_task(_later(delay))
 
+    def _device_apikey(self) -> str | None:
+        """Per-device apikey for the WS ``update`` frame's ``apikey`` field.
+
+        Falls back to the account apikey when the thing payload has not
+        exposed a device-specific one yet (the two coincide on this model).
+        """
+        item = self.data.get("item") if self.data else {}
+        return item.get("apikey") or self.api.coolkit_apikey
+
+    async def send_params(self, params: dict[str, Any]) -> None:
+        """Write dps over the CoolKit WebSocket control channel.
+
+        The account holds one online session, owned by the realtime socket when
+        it is up. Writing over that same socket avoids opening a second
+        handshake that would evict the realtime client; only when it is down
+        does a short-lived control socket get opened.
+        """
+        device_apikey = self._device_apikey()
+        if self.realtime is not None and self.realtime.is_open:
+            try:
+                await self.realtime.send_update(
+                    self.device_id, device_apikey, params
+                )
+                return
+            except RuntimeError as err:
+                # The shared socket looked open but the write/ack failed; fall
+                # back to a short-lived control socket rather than surfacing a
+                # raw RuntimeError to the service caller.
+                _LOGGER.debug("realtime write failed, using control socket: %s", err)
+        await self.api.send_ws_update(self.device_id, device_apikey, params)
+
     @callback
     def async_apply_push(self, params: dict[str, Any]) -> None:
         """Merge a device-pushed dp set and notify entities immediately.
@@ -303,7 +334,7 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 entry["enabled"] = wanted
             payload.append(entry)
 
-        await self.api.set_thing_params(self.device_id, {"timers": payload})
+        await self.send_params({"timers": payload})
         await self.async_refresh()
 
         # 3. Verify: same number of schedules, only the target flag changed.
@@ -350,7 +381,7 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Serialise presses: two overlapping service calls would otherwise
         # interleave and leave the robot moving with no pending release.
         async with self._move_lock:
-            await self.api.set_thing_params(self.device_id, {MOVE_DP: value})
+            await self.send_params({MOVE_DP: value})
             self.move_value = value
             self.last_move_at = time.time()
             self._move_generation += 1
@@ -380,9 +411,7 @@ class OkpCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # stop the robot the user just asked to move.
             return {"released": False, "superseded": True}
         async with self._move_lock:
-            await self.api.set_thing_params(
-                self.device_id, {MOVE_DP: MOVE_RELEASE_VALUE}
-            )
+            await self.send_params({MOVE_DP: MOVE_RELEASE_VALUE})
             self.move_value = MOVE_RELEASE_VALUE
             self.last_move_at = time.time()
         # Entity attributes are a snapshot of the last write, so an automatic

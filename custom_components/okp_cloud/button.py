@@ -118,7 +118,7 @@ class OkpFindRobotButton(_OkpButtonBase):
 
     async def async_press(self) -> None:
         try:
-            await self.api.set_thing_params(self.device_id, {CALL_DP: 1})
+            await self.coordinator.send_params({CALL_DP: 1})
         except OkpApiError as err:
             _LOGGER.warning("OKP find-robot failed: %s", err)
             raise HomeAssistantError(f"OKP 查找机器人失败：{err}") from err

@@ -114,7 +114,7 @@ class _OkpBoolSwitch(CoordinatorEntity[OkpCoordinator], SwitchEntity):
 
     async def _set(self, on: bool) -> None:
         try:
-            await self.api.set_thing_params(self.device_id, {self._dp_key: on})
+            await self.coordinator.send_params({self._dp_key: on})
         except OkpApiError as err:
             _LOGGER.warning("OKP set %s failed: %s", self._dp_key, err)
             raise HomeAssistantError(f"OKP 设置{self._label}失败：{err}") from err

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import random
+import string
 import time
 import uuid
 from typing import Any
@@ -19,7 +22,6 @@ from .const import (
     CK_ENDPOINT_SWEEP_HISTORY,
     CK_ENDPOINT_SWEEP_MAP,
     CK_ENDPOINT_THING,
-    CK_ENDPOINT_THING_UPDATE,
     CK_ENDPOINT_USER_LOGOUT,
     CK_ENDPOINT_USER_REFRESH,
     ENDPOINT_CK_USER_INFO,
@@ -31,6 +33,11 @@ from .const import (
     REFRESH_MIN_INTERVAL,
     SIGN_CLIENT_ID,
     SIGN_KEY,
+    WS_DISPATCH_URL,
+    WS_DISPATCH_URL_TEMPLATE,
+    WS_HANDSHAKE_TIMEOUT,
+    WS_PATH,
+    WS_USER_VERSION,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -779,41 +786,144 @@ class OkpApi:
             )
         return devices
 
-    async def set_thing_params(self, device_id: str, params: dict) -> None:
-        await self.ensure_coolkit_token()
+    # -- CoolKit WebSocket control -----------------------------------------
+
+    def _ws_dispatch_url(self) -> str:
+        region = (self.coolkit_region or "cn").lower()
+        if region in ("", "cn"):
+            return WS_DISPATCH_URL
+        return WS_DISPATCH_URL_TEMPLATE.format(region=region, suffix="cc")
+
+    async def _ws_dispatch(self) -> dict[str, Any]:
+        """Ask the cloud which WebSocket node this account belongs to."""
         headers = {
             "authorization": f"Bearer {self.coolkit_at}",
             "x-ck-appid": self.coolkit_appid,
             "domain-name": CK_DOMAIN,
-            "content-type": "application/json",
+            "content-type": "application/json; charset=utf-8",
+            "user-agent": "okhttp/4.10.0",
         }
-        # CoolKit v2 set-status schema: {"type":1,"id":<deviceid>,"params":{}}.
-        # type 1 = single device (2 = group). The old {"thing": {...}} wrapper
-        # was rejected by the gateway before the body was even parsed.
-        payload = {"type": 1, "id": device_id, "params": params}
         try:
-            async with self._session.post(
-                f"{CK_BASE}{CK_ENDPOINT_THING_UPDATE}",
-                json=payload,
+            async with self._session.get(
+                self._ws_dispatch_url(),
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=20),
+                timeout=aiohttp.ClientTimeout(total=WS_HANDSHAKE_TIMEOUT),
             ) as resp:
                 body = await resp.json(content_type=None)
-        except aiohttp.ClientError as err:
-            raise OkpApiError(f"coolkit update network error: {err}") from err
-        if body.get("error"):
-            error = body.get("error")
-            msg = body.get("msg") or body.get("message") or "unknown"
-            # Only 401/402 mean "token invalid" -> clear it so the next poll
-            # refreshes. 403 is a header/permission problem (e.g. wrong
-            # x-ck-appid or a non-existent route) and must NOT wipe a token
-            # that still works for reads.
+        except (aiohttp.ClientError, ValueError) as err:
+            raise OkpApiError(f"coolkit ws dispatch failed: {err}") from err
+        data = body.get("data") if isinstance(body.get("data"), dict) else body
+        if not isinstance(data, dict):
+            raise OkpApiError("coolkit ws dispatch returned an unexpected body")
+        if data.get("error"):
+            raise OkpApiError(
+                f"coolkit ws dispatch error {data.get('error')}: "
+                f"{data.get('reason') or ''}".strip()
+            )
+        return data
+
+    async def _ws_user_online(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        """Register the short-lived control session (userOnline handshake)."""
+        now_ms = int(time.time() * 1000)
+        await ws.send_json(
+            {
+                "action": "userOnline",
+                "apikey": self.coolkit_apikey,
+                "appid": self.coolkit_appid,
+                "at": self.coolkit_at,
+                "nonce": "".join(
+                    random.choices(string.ascii_lowercase + string.digits, k=8)
+                ),
+                "sequence": str(now_ms),
+                "ts": int(time.time()),
+                "userAgent": "app",
+                "version": WS_USER_VERSION,
+            }
+        )
+
+    async def _ws_read_ack(
+        self, ws: aiohttp.ClientWebSocketResponse
+    ) -> dict[str, Any]:
+        """Read the next text frame, skipping pong; return the parsed ack."""
+        msg = await ws.receive(timeout=WS_HANDSHAKE_TIMEOUT)
+        if msg.type is not aiohttp.WSMsgType.TEXT:
+            raise OkpApiError(f"coolkit ws closed during ack ({msg.type.name})")
+        text = msg.data
+        if text == "pong":
+            msg = await ws.receive(timeout=WS_HANDSHAKE_TIMEOUT)
+            if msg.type is not aiohttp.WSMsgType.TEXT:
+                raise OkpApiError(f"coolkit ws closed during ack ({msg.type.name})")
+            text = msg.data
+        try:
+            return json.loads(text)
+        except ValueError as err:
+            raise OkpApiError(f"coolkit ws bad ack: {text[:120]!r}") from err
+
+    async def send_ws_update(
+        self, device_id: str, device_apikey: str | None, params: dict
+    ) -> None:
+        """Write device dps over the CoolKit WebSocket ``update`` frame.
+
+        The v3.4.0 app does not send control through the HTTP status endpoint:
+        every button (clean / pause / return / fan gear) publishes an ``update``
+        frame on the realtime socket. The HTTP route answers 4002 for those
+        writes, so this is the only channel the firmware honours.
+
+        A short-lived socket is opened for the write: the shared realtime
+        socket already owns the account's single online session when it is up,
+        and the caller (coordinator) reuses it in that case instead of opening
+        a second session that would kick it offline.
+        """
+        await self.ensure_coolkit_token()
+        dispatch = await self._ws_dispatch()
+        host = dispatch.get("domain") or dispatch.get("IP")
+        if not host:
+            raise OkpApiError("coolkit ws dispatch returned no host")
+        port = int(dispatch.get("port") or 443)
+        url = f"wss://{host}:{port}{WS_PATH}"
+        apikey = device_apikey or self.coolkit_apikey
+        try:
+            async with self._session.ws_connect(
+                url,
+                heartbeat=None,
+                timeout=aiohttp.ClientTimeout(total=WS_HANDSHAKE_TIMEOUT),
+                max_msg_size=0,
+            ) as ws:
+                await self._ws_user_online(ws)
+                ack = await self._ws_read_ack(ws)
+                if ack.get("error"):
+                    raise OkpAuthError(
+                        f"coolkit ws handshake rejected: {ack.get('error')} "
+                        f"{ack.get('reason') or ack.get('msg') or ''}".strip()
+                    )
+                frame = {
+                    "action": "update",
+                    "apikey": apikey,
+                    "deviceid": device_id,
+                    "params": params,
+                    "selfApikey": self.coolkit_apikey,
+                    "sequence": str(int(time.time() * 1000)),
+                    "userAgent": "app",
+                }
+                await ws.send_json(frame)
+                ack = await self._ws_read_ack(ws)
+        except (aiohttp.ClientError, ValueError) as err:
+            raise OkpApiError(f"coolkit ws update network error: {err}") from err
+        error = ack.get("error") if isinstance(ack, dict) else None
+        if error:
+            msg = ack.get("msg") or ack.get("message") or "unknown"
             if error in (401, 402):
                 self._mark_at_rejected()
-                raise OkpAuthError(f"coolkit update {error}: {msg}")
+                raise OkpAuthError(f"coolkit ws update {error}: {msg}")
             if error == 4002:
-                raise OkpApiError(f"coolkit update 4002 (设备离线或指令无效): {msg}")
-            raise OkpApiError(f"coolkit update error {error}: {msg}")
+                raise OkpApiError(f"coolkit ws update 4002 (设备离线或指令无效): {msg}")
+            raise OkpApiError(f"coolkit ws update error {error}: {msg}")
+
+    async def set_thing_params(
+        self, device_id: str, params: dict, device_apikey: str | None = None
+    ) -> None:
+        """Write device dps. Kept as the legacy name; control goes over the WS."""
+        await self.send_ws_update(device_id, device_apikey, params)
 
     # -- sweep map ----------------------------------------------------------
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
@@ -13,11 +12,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import OkpApi, OkpApiError
+from .api import OkpApi
 from .const import (
     DOMAIN,
     MODE_LABEL_LIST,
-    MODE_LABEL_TO_VALUE,
     MODE_TO_VALUE,
     SELECT_REQUIRES_DP,
     VALUE_TO_MODE_LABEL,
@@ -118,17 +116,13 @@ class OkpModeSelect(CoordinatorEntity[OkpCoordinator], SelectEntity, RestoreEnti
         return VALUE_TO_MODE_LABEL.get(value, str(value))
 
     async def async_select_option(self, option: str) -> None:
-        # Accept the Chinese label (what the UI sends) and the legacy English
-        # code, so existing scripts/automations that call this service with
-        # "smart" keep working after the relabel.
-        value = MODE_LABEL_TO_VALUE.get(option)
-        if value is None:
-            value = MODE_TO_VALUE.get(option)
-        if value is None:
-            raise ValueError(f"unknown clean mode {option}")
-        try:
-            await self.api.set_thing_params(self.device_id, {"mode": value})
-        except OkpApiError as err:
-            _LOGGER.warning("OKP set clean mode failed: %s", err)
-            raise HomeAssistantError(f"OKP 设置清扫模式失败：{err}") from err
-        self.coordinator.async_schedule_refresh()
+        # NOTE (K5 Ultra capture): the device's ``mode`` dp is the state machine
+        # (0 standby / 1 cleaning / 2 returning), not a cleaning-mode selector.
+        # The real cleaning-mode dp (smart / random / edge / spiral) has not been
+        # captured yet. Writing a state-machine ``mode`` from this select could
+        # push the robot into an unintended state, so the write is held back
+        # until that dp is identified. The HTTP status route used to refuse
+        # these with 4002, so nothing functional changes by not sending it.
+        raise HomeAssistantError(
+            "清扫模式选择尚未标定：该设备的 mode 为状态机，真实清扫模式 dp 待确认。"
+        )

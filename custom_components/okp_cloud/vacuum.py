@@ -22,10 +22,8 @@ from .const import (
     FAN_SPEED_LIST,
     FAN_STANDARD,
     FAN_STRONG,
-    MODE_TO_VALUE,
     VALUE_TO_MODE,
     entity_scope,
-    recharge_commands,
     supports_return_home,
 )
 from .coordinator import OkpCoordinator
@@ -37,15 +35,21 @@ WIND_TO_FAN_SPEED = {v: k for k, v in FAN_SPEED_TO_WIND.items()}
 
 
 def _clean_state(params: dict[str, Any]) -> str:
-    """Derive HA vacuum state from CoolKit params."""
+    """Derive HA vacuum state from CoolKit params.
+
+    Verified on K5 Ultra (device-reported ``wstate``):
+      1 = cleaning, 4 = returning to dock, 8 = paused, 5 = docked/idle.
+    ``sweep`` mirrors the run switch: 1 while cleaning or heading back,
+    0 when paused/stopped.
+    """
     sweep = params.get("sweep")
-    wstate = params.get("wstate")
-    if sweep == 1:
-        return "cleaning"
-    if wstate in (3, "3"):
+    wstate = _as_int(params.get("wstate"))
+    if wstate == 4:
         return "returning"
-    if wstate in (2, "2"):
+    if wstate == 8:
         return "paused"
+    if wstate == 1 or sweep == 1:
+        return "cleaning"
     return "idle"
 
 
@@ -140,12 +144,10 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
 
     @property
     def supported_features(self) -> VacuumEntityFeature:
-        """Advertise "return to base" (restored in v1.7.7).
+        """Advertise "return to base".
 
-        v1.7.6 dropped the flag because this robot reports no recharge dp.
-        v1.7.7 restores it: the app docks the robot by publishing dp 3
-        (``switch_charge``, value true), so the command was there all along and
-        only its dp name was missing from the payload.
+        The dock command is the state-machine dp ``mode`` = 2 over the
+        WebSocket ``update`` frame (see ``async_return_to_base``).
         """
         features = self._attr_supported_features
         if supports_return_home(self._params):
@@ -202,7 +204,9 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
     # -- control -----------------------------------------------------------
 
     async def async_start(self) -> None:
-        await self._set({"switch": 1, "sweep": 1})
+        # The app starts a run with a single ``sweep: 1`` frame; ``switch``
+        # stays 1 for the whole session and is never toggled by the start button.
+        await self._set({"sweep": 1})
 
     async def async_pause(self) -> None:
         await self._set({"sweep": 0})
@@ -218,35 +222,13 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
     async def async_return_to_base(self, **kwargs: Any) -> None:
         """Send the robot back to the dock.
 
-        v1.7.4: this used to write ``sweep: 0`` and nothing else, which is
-        indistinguishable from Stop - the robot just stopped in place. Units
-        that report a dedicated recharge dp get that dp written instead.
-
-        v1.7.7: the app's recharge button publishes dp 3 (``switch_charge``,
-        value true), so a unit that reports no recharge key of its own is sent
-        that dp instead of being refused - the command exists, only its name in
-        the payload was missing. Candidates are tried in order and the first
-        write the cloud accepts wins.
+        The v3.4.0 app's recharge button publishes the state-machine dp
+        ``mode`` with value 2 (returning); the device then reports
+        ``wstate:4, mode:2``. The older candidate keys (switchCharge / charge)
+        are not honoured by this firmware and the HTTP status route is refused
+        outright, so the command goes over the WebSocket ``update`` frame.
         """
-        last_error: OkpApiError | None = None
-        for command in recharge_commands(self._params):
-            try:
-                await self.api.set_thing_params(self.device_id, command)
-            except OkpApiError as err:
-                # An unknown dp name is refused by the gateway, so a candidate
-                # that does not exist on this model costs nothing but a round
-                # trip - keep trying the rest instead of failing on the first.
-                last_error = err
-                _LOGGER.debug(
-                    "OKP recharge candidate %s rejected: %s", command, err
-                )
-                continue
-            self.coordinator.async_schedule_refresh()
-            return
-        raise HomeAssistantError(
-            f"云端没有接受任何回充指令（最后错误：{last_error}）。"
-            "设备离线时所有写入都会被拒绝，请确认机器人已开机连线后重试。"
-        )
+        await self._set({"mode": 2})
 
     async def async_set_fan_speed(self, fan_speed: str, **kwargs: Any) -> None:
         wind = FAN_SPEED_TO_WIND.get(fan_speed)
@@ -256,7 +238,7 @@ class OkpVacuum(CoordinatorEntity[OkpCoordinator], StateVacuumEntity):
 
     async def _set(self, params: dict[str, Any]) -> None:
         try:
-            await self.api.set_thing_params(self.device_id, params)
+            await self.coordinator.send_params(params)
         except OkpApiError as err:
             _LOGGER.warning("OKP control failed: %s", err)
             # Surface a clean, translated error to the UI instead of letting

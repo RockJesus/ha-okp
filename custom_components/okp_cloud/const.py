@@ -56,11 +56,6 @@ ENDPOINT_CK_USER_INFO = "/v1/coolkit/get-user-info"
 # CoolKit (thing cloud) API
 CK_BASE = "https://cn-apia.coolkit.cn"
 CK_ENDPOINT_THING = "/v2/device/thing"
-# v1.2.1: write path is /v2/device/thing/status (CoolKit v2 "set device
-# status"), body {"type":1,"id":<deviceid>,"params":{...}}. The previous
-# "/v2/device/thing/update" does not exist on the gateway and answers
-# {"error":403,"msg":"api not found"}, which killed every control call.
-CK_ENDPOINT_THING_UPDATE = "/v2/device/thing/status"
 CK_ENDPOINT_SWEEP_HISTORY = "/v2/device/sweep-robot-cleanning-history"
 CK_ENDPOINT_SWEEP_MAP = "/v2/device/sweep-robot-cleanning-map"
 CK_ENDPOINT_OTA_QUERY = "/v2/device/ota/query"
@@ -108,41 +103,12 @@ ROBOT_DP_HINTS = (
 # Values 0..3 are the four directions; the mapping below follows the vendor's
 # ordering (0 forward, 1 back, 2 left, 3 right) and is *not* verified on the
 # unit yet, so the service also accepts a raw ``value`` for a one-off test.
-# v1.7.4: "return to dock". Until now the vacuum entity only wrote
-# ``sweep: 0``, which on this hardware is plain "stop": the robot halts where
-# it is instead of driving back to the dock, so the HA button behaved exactly
-# like Stop. A robot that does expose a dedicated recharge dp gets that dp
-# instead; the sweep fallback stays for units that do not.
-# The candidate list is ordered: the first key actually present in the
-# device's own dp payload wins. It is a lookup table, not a guess - a key that
-# the robot never reports is never written.
-RECHARGE_DP_KEYS = (
-    "charge",
-    "chargeSwitch",
-    "switchCharge",
-    "switch_charge",
-    "goCharge",
-    "gotoCharge",
-    "backCharge",
-    "recharge",
-)
-# v1.7.7: units that report no recharge dp still take the protocol's own
-# recharge dp. Reverse-engineering the OKP app (com.yunshi.okp 3.4.8) settles
-# what that is: CommandSendImpl.publishSwitchCharge() publishes dp id 3 with
-# value true - Tuya's switch_charge, the robot's native dp numbering - and
-# switchReturnCharge() sends exactly that unless the robot is already docking
-# (then it pauses instead). The payload the cloud hands us never contains a key
-# spelled that way, because CoolKit only mirrors dps the robot has reported at
-# least once. Names therefore come from the protocol: CoolKit camelCases Tuya's
-# snake_case keys (carpetBooster, cleaningArea, startUpload), so switchCharge is
-# tried before the raw Tuya spelling. A wrong candidate costs nothing - the
-# gateway refuses an unknown dp name instead of applying it.
-RECHARGE_WRITE_CANDIDATES = (
-    {"switchCharge": True},
-    {"switch_charge": True},
-    {"charge": True},
-    {"chargeSwitch": True},
-)
+# Captured from the v3.4.0 app on K5 Ultra over the CoolKit realtime socket:
+# the recharge button publishes an ``update`` frame with the state-machine dp
+# ``mode`` = 2; the device then reports ``wstate:4, mode:2, sweep:1`` (returning).
+# The old switchCharge / switch_charge / charge candidates were never honoured
+# by this firmware, and the HTTP status route is refused by the gateway.
+RECHARGE_WRITE_CANDIDATES = ({"mode": 2},)
 
 SERVICE_SET_DP = "set_dp"
 
@@ -153,30 +119,6 @@ SERVICE_SET_DP = "set_dp"
 # whether a recharge dp exists at all), so exposing it beats guessing from dp
 # names that happen to show up in a status payload.
 SERVICE_DEVICE_DETAIL = "device_detail"
-
-
-def recharge_dp_key(params: dict) -> str | None:
-    """The recharge dp this device actually reports, if any."""
-    if not isinstance(params, dict):
-        return None
-    for key in RECHARGE_DP_KEYS:
-        if key in params:
-            return key
-    return None
-
-
-def recharge_dp_value(current) -> object:
-    """The "go charge" value for a recharge dp, in the dp's own type.
-
-    CoolKit dps mix booleans and small integers, and a value of the wrong type
-    is rejected by the gateway before the robot ever sees it - so mirror what
-    the device reports: a boolean dp gets ``True``, anything else gets ``1``.
-    """
-    if isinstance(current, bool):
-        return True
-    if isinstance(current, str) and current.strip().lower() in ("true", "false"):
-        return "true"
-    return 1
 
 
 SERVICE_MOVE = "move"
@@ -380,39 +322,11 @@ SWITCH_REQUIRES_DP = "carpetBooster"
 def supports_return_home(params: dict) -> bool:
     """Whether the entity should advertise RETURN_HOME.
 
-    v1.7.6 withdrew the flag because this robot's spec table lists no recharge
-    function at all. v1.7.7 restores it: the app does send one (dp 3,
-    ``switch_charge``, value true - see ``RECHARGE_WRITE_CANDIDATES``), so the
-    capability exists and only its dp name was missing. The spec table is a
-    whitelist of the panels the app draws, not a list of every dp the firmware
-    honours.
+    On the K5 Ultra capture the recharge button publishes the state-machine
+    dp ``mode`` = 2 (returning), so the dock command exists; the capability is
+    advertised for every supported unit.
     """
     return True
-
-
-def recharge_command(params: dict) -> dict | None:
-    """The dp write that sends this device to its dock, or None.
-
-    None means the unit reports no recharge dp at all, so the only thing the
-    cloud protocol offers is stopping - the caller decides whether to do that.
-    """
-    key = recharge_dp_key(params)
-    if key is None:
-        return None
-    return {key: recharge_dp_value(params.get(key))}
-
-
-def recharge_commands(params: dict) -> tuple[dict, ...]:
-    """Every dp write worth trying to dock this robot, most likely first.
-
-    A dp the device actually reports wins outright - it is the exact name and
-    type the cloud already knows. Otherwise the protocol candidates are tried
-    in order, and the caller stops at the first write the cloud accepts.
-    """
-    command = recharge_command(params)
-    if command is not None:
-        return (command,)
-    return RECHARGE_WRITE_CANDIDATES
 
 
 def persisted_token_fields(api) -> dict:

@@ -378,7 +378,7 @@ async def _async_set_dp(call: ServiceCall) -> dict[str, Any]:
             raise ValueError(f"dp {key}：只能写标量值")
 
     try:
-        await coordinator.api.set_thing_params(coordinator.device_id, payload)
+        await coordinator.send_params(payload)
     except (OkpApiError, OkpAuthError) as err:
         raise HomeAssistantError(f"OKP 写入 dp 失败：{err}") from err
 
@@ -774,7 +774,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             *(c.async_config_entry_first_refresh() for c in coordinators.values()),
             return_exceptions=True,
         )
-        for coordinator, result in zip(coordinators.values(), results):
+        for coordinator, result in zip(
+            coordinators.values(), results, strict=False
+        ):
             if not isinstance(result, BaseException):
                 continue
             _LOGGER.warning(

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import struct
 import zlib
-from typing import Any
 
 # point type -> RGBA
 _COLORS: dict[int, tuple[int, int, int]] = {
